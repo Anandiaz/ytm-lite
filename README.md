@@ -6,7 +6,8 @@ Klien desktop **YouTube Music** berbasis Rust (`wry` + `tao` + WebView2) untuk *
 - Memblokir iklan dan tracker lewat **network filter WebView2** + **JS/CSS pruning** ringan.
 - Mendukung **system tray**, pemutaran di background, *single instance*, navigasi eksternal ke browser default, serta **MSIX Sparse Package** opsional agar semua proses `msedgewebview2.exe` dikelompokkan dalam 1 grup di Task Manager (seperti WhatsApp Desktop).
 - **Simpan & lanjutkan lagu terakhir** (`%LOCALAPPDATA%\ytm-lite\last_track.cfg`): saat dibuka kembali setelah *Quit*/shutdown, langsung membuka lagu & detik terakhir dalam posisi **pause**.
-- **Indikator pemakaian internet sesi ini** (`↓ ...` di header kanan & tooltip/menu tray): dihitung dari header HTTP `Content-Length` WebView2 dan otomatis **reset ke `0 B`** saat *Quit* atau restart.
+- **Indikator pemakaian internet sesi ini** (`↓ ...` di header kanan & tooltip/menu tray): dihitung dari event CDP `Network.loadingFinished` (`encodedDataLength`, tanpa buffer body) dan otomatis **reset ke `0 B`** saat *Quit* atau restart.
+- **Pengatur Kualitas Video di Tray** (**Kualitas Video** → `Auto`, `144p (Hemat Kuota)`, `240p`, `360p`, `480p`, `720p`, `1080p`): disimpan di `window.cfg` dan otomatis dikunci saat berpindah video/MV.
 
 ---
 
@@ -19,7 +20,9 @@ YTMRust/
 ├─ app.rc
 ├─ AppxManifest.xml         # MSIX Sparse Package untuk pengelompokan Task Manager
 ├─ assets/
+│  ├─ icon-source.png       # Sumber gambar ikon utama (gear + play transparan)
 │  ├─ icon.ico              # Multi-size ICO (16/32/48/256)
+│  ├─ icon-32.rgba          # Ikon 32x32 RGBA mentah untuk window/taskbar/tray
 │  ├─ Square44x44Logo.png
 │  ├─ Square150x150Logo.png
 │  ├─ StoreLogo.png
@@ -42,7 +45,7 @@ YTMRust/
 │  ├─ tray.rs               # System tray icon + menu kontrol media
 │  ├─ single_instance.rs    # Named mutex Local\ytm-lite
 │  ├─ state.rs              # Simpan/muat lagu & detik terakhir (last_track.cfg)
-│  ├─ net_stats.rs          # Hitung total Content-Length sesi via WebView2
+│  ├─ net_stats.rs          # Hitung byte jaringan sesi via CDP Network.loadingFinished
 │  └─ config.rs             # Simpan posisi/ukuran jendela di %LOCALAPPDATA%\ytm-lite\window.cfg
 ├─ PLAN.md
 └─ MEMORY.md                # Log hasil benchmark memori per fase

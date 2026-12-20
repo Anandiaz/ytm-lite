@@ -123,7 +123,7 @@ fn main() -> wry::Result<()> {
         .build(&event_loop)
         .expect("failed to build window");
 
-    let app_tray = tray::AppTray::new().expect("failed to create system tray");
+    let app_tray = tray::AppTray::new(win_cfg.video_quality).expect("failed to create system tray");
 
     let data_dir = user_data_dir();
     std::fs::create_dir_all(&data_dir).ok();
@@ -150,6 +150,12 @@ fn main() -> wry::Result<()> {
         );
         builder = builder.with_initialization_script(&resume_js);
     }
+
+    let quality_js = format!(
+        "try{{if(/(^|\\.)music\\.youtube\\.com$/i.test(location.hostname||''))window.__ytmVideoQuality='{}';}}catch(_){{}}",
+        win_cfg.video_quality.as_yt_key()
+    );
+    builder = builder.with_initialization_script(&quality_js);
 
     let mut builder = builder
         .with_initialization_script(SESSION_JS)
@@ -186,11 +192,15 @@ fn main() -> wry::Result<()> {
     if let Err(err) = blocker::install(&webview) {
         eprintln!("ytm-lite: failed to install network blocker: {err}");
     }
-    if let Err(err) = net_stats::install(&webview, move |bytes| {
+    let _net_stats_guard = match net_stats::install(&webview, move |bytes| {
         let _ = net_proxy.send_event(UserEvent::NetUsage(bytes));
     }) {
-        eprintln!("ytm-lite: failed to install net usage tracker: {err}");
-    }
+        Ok(guard) => Some(guard),
+        Err(err) => {
+            eprintln!("ytm-lite: failed to install net usage tracker: {err}");
+            None
+        }
+    };
     let mut is_visible = true;
     let mut last_track_save = Instant::now();
     let mut last_net_label = "0 B".to_string();
@@ -232,6 +242,7 @@ fn main() -> wry::Result<()> {
 
     event_loop.run(move |event, _, control_flow| {
         let _keep_guard = &_instance_guard;
+        let _keep_net = &_net_stats_guard;
         *control_flow = ControlFlow::Wait;
 
         match event {
@@ -344,6 +355,12 @@ fn main() -> wry::Result<()> {
                         | tray::TrayAction::Next
                         | tray::TrayAction::Previous => {
                             tray::run_media_action(&webview, action);
+                        }
+                        tray::TrayAction::SetQuality(quality) => {
+                            win_cfg.video_quality = quality;
+                            win_cfg.save();
+                            app_tray.set_quality_checked(quality);
+                            tray::apply_video_quality(&webview, quality);
                         }
                         tray::TrayAction::Quit => {
                             win_cfg.save();

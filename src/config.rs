@@ -8,12 +8,74 @@ const MIN_HEIGHT: u32 = 300;
 const MAX_DIMENSION: u32 = 10000;
 const MIN_VALID_POS: i32 = -10000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VideoQuality {
+    #[default]
+    Auto,
+    P144,
+    P240,
+    P360,
+    P480,
+    P720,
+    P1080,
+}
+
+impl VideoQuality {
+    pub const ALL: &'static [VideoQuality] = &[
+        Self::Auto,
+        Self::P144,
+        Self::P240,
+        Self::P360,
+        Self::P480,
+        Self::P720,
+        Self::P1080,
+    ];
+
+    pub fn as_yt_key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::P144 => "tiny",
+            Self::P240 => "small",
+            Self::P360 => "medium",
+            Self::P480 => "large",
+            Self::P720 => "hd720",
+            Self::P1080 => "hd1080",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::P144 => "144p (Hemat Kuota)",
+            Self::P240 => "240p",
+            Self::P360 => "360p",
+            Self::P480 => "480p",
+            Self::P720 => "720p",
+            Self::P1080 => "1080p",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "tiny" | "144p" => Some(Self::P144),
+            "small" | "240p" => Some(Self::P240),
+            "medium" | "360p" => Some(Self::P360),
+            "large" | "480p" => Some(Self::P480),
+            "hd720" | "720p" => Some(Self::P720),
+            "hd1080" | "1080p" => Some(Self::P1080),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowConfig {
     pub width: u32,
     pub height: u32,
     pub x: Option<i32>,
     pub y: Option<i32>,
+    pub video_quality: VideoQuality,
 }
 
 impl Default for WindowConfig {
@@ -23,6 +85,7 @@ impl Default for WindowConfig {
             height: DEFAULT_HEIGHT,
             x: None,
             y: None,
+            video_quality: VideoQuality::Auto,
         }
     }
 }
@@ -94,6 +157,11 @@ impl WindowConfig {
                         cfg.y = Some(y);
                     }
                 }
+                "video_quality" => {
+                    if let Some(q) = VideoQuality::from_key(value) {
+                        cfg.video_quality = q;
+                    }
+                }
                 _ => {}
             }
         }
@@ -112,6 +180,10 @@ impl WindowConfig {
         {
             out.push_str(&format!("y={y}\n"));
         }
+        out.push_str(&format!(
+            "video_quality={}\n",
+            self.video_quality.as_yt_key()
+        ));
         out
     }
 
@@ -132,7 +204,7 @@ impl WindowConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_HEIGHT, DEFAULT_WIDTH, WindowConfig};
+    use super::{DEFAULT_HEIGHT, DEFAULT_WIDTH, VideoQuality, WindowConfig};
 
     #[test]
     fn round_trip_parse_and_serialize() {
@@ -141,10 +213,22 @@ mod tests {
             height: 820,
             x: Some(120),
             y: Some(80),
+            video_quality: VideoQuality::P144,
         };
         let serialized = original.serialize();
         let parsed = WindowConfig::parse(&serialized);
         assert_eq!(parsed, original);
+    }
+
+    #[test]
+    fn video_quality_round_trip_and_invalid_fallback() {
+        for &q in VideoQuality::ALL {
+            assert_eq!(VideoQuality::from_key(q.as_yt_key()), Some(q));
+        }
+        assert_eq!(VideoQuality::from_key("HD720"), Some(VideoQuality::P720));
+        assert_eq!(VideoQuality::from_key("unknown"), None);
+        let cfg = WindowConfig::parse("video_quality=bogus\n");
+        assert_eq!(cfg.video_quality, VideoQuality::Auto);
     }
 
     #[test]
@@ -154,6 +238,7 @@ mod tests {
         assert_eq!(parsed.height, DEFAULT_HEIGHT);
         assert_eq!(parsed.x, None);
         assert_eq!(parsed.y, Some(50));
+        assert_eq!(parsed.video_quality, VideoQuality::Auto);
     }
 
     #[test]
@@ -165,6 +250,7 @@ mod tests {
             height: 640,
             x: Some(42),
             y: Some(24),
+            video_quality: VideoQuality::P360,
         };
         cfg.save_to(&path).expect("save_to failed");
         let loaded = WindowConfig::load_from(&path);
@@ -185,6 +271,7 @@ mod tests {
                 height: DEFAULT_HEIGHT,
                 x: None,
                 y: None,
+                video_quality: VideoQuality::Auto,
             }
         );
     }

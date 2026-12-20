@@ -97,6 +97,84 @@
       }
     };
 
+    var QUALITY_ORDER = ['tiny', 'small', 'medium', 'large', 'hd720', 'hd1080'];
+    var lastQualityVideoId = '';
+
+    var pickClosestQuality = function (target, available) {
+      try {
+        if (!Array.isArray(available) || available.length === 0) return target;
+        if (available.indexOf(target) !== -1) return target;
+
+        var targetIdx = QUALITY_ORDER.indexOf(target);
+        if (targetIdx === -1) return target;
+
+        // Prefer the highest available quality at or below target to save data.
+        var bestLower = null;
+        var bestLowerIdx = -1;
+        var bestHigher = null;
+        var bestHigherIdx = 999;
+
+        for (var i = 0; i < available.length; i++) {
+          var level = available[i];
+          var idx = QUALITY_ORDER.indexOf(level);
+          if (idx === -1) continue;
+          if (idx <= targetIdx && idx > bestLowerIdx) {
+            bestLowerIdx = idx;
+            bestLower = level;
+          } else if (idx > targetIdx && idx < bestHigherIdx) {
+            bestHigherIdx = idx;
+            bestHigher = level;
+          }
+        }
+        return bestLower || bestHigher || target;
+      } catch (_) {
+        return target;
+      }
+    };
+
+    var applyVideoQuality = function () {
+      try {
+        var player = getPlayer();
+        if (!player) return;
+        var q = window.__ytmVideoQuality || 'auto';
+
+        if (q === 'auto') {
+          if (typeof player.setPlaybackQualityRange === 'function') {
+            try {
+              player.setPlaybackQualityRange('tiny', 'highres');
+            } catch (_) {
+              try {
+                player.setPlaybackQualityRange('auto');
+              } catch (_) {}
+            }
+          }
+          if (typeof player.setPlaybackQuality === 'function') {
+            player.setPlaybackQuality('default');
+          }
+          return;
+        }
+
+        var levels = [];
+        if (typeof player.getAvailableQualityLevels === 'function') {
+          levels = player.getAvailableQualityLevels() || [];
+        }
+        var chosen = pickClosestQuality(q, levels);
+        if (typeof player.setPlaybackQualityRange === 'function') {
+          player.setPlaybackQualityRange(chosen, chosen);
+        }
+        if (typeof player.setPlaybackQuality === 'function') {
+          player.setPlaybackQuality(chosen);
+        }
+      } catch (_) {}
+    };
+
+    window.__ytmSetVideoQuality = function (q) {
+      try {
+        window.__ytmVideoQuality = q || 'auto';
+        applyVideoQuality();
+      } catch (_) {}
+    };
+
     var lastReportedVideoId = '';
     var lastReportedListId = '';
     var lastReportedSec = -100;
@@ -109,6 +187,10 @@
         }
         var t = readTrack();
         if (!t) return;
+        if (t.videoId !== lastQualityVideoId) {
+          lastQualityVideoId = t.videoId;
+          applyVideoQuality();
+        }
         var changed =
           force ||
           t.videoId !== lastReportedVideoId ||
@@ -185,12 +267,15 @@
 
         video.addEventListener('loadedmetadata', function () {
           applyResumeIfActive(video);
+          applyVideoQuality();
+          setTimeout(applyVideoQuality, 1000);
         });
         video.addEventListener('canplay', function () {
           applyResumeIfActive(video);
         });
         video.addEventListener('playing', function () {
           applyResumeIfActive(video);
+          applyVideoQuality();
           reportTrack(true);
         });
         video.addEventListener('pause', onStateEvent);

@@ -1,5 +1,7 @@
-use tray_icon::menu::{Menu, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{TrayIcon, TrayIconBuilder};
+
+use crate::config::VideoQuality;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
@@ -7,6 +9,7 @@ pub enum TrayAction {
     PlayPause,
     Next,
     Previous,
+    SetQuality(VideoQuality),
     Quit,
 }
 
@@ -18,17 +21,26 @@ pub struct AppTray {
     next_id: MenuId,
     prev_id: MenuId,
     quit_id: MenuId,
+    quality_items: Vec<(VideoQuality, CheckMenuItem)>,
 }
 
 impl AppTray {
-    pub fn new() -> Result<Self, String> {
+    pub fn new(initial_quality: VideoQuality) -> Result<Self, String> {
         let menu = Menu::new();
         let net_usage_item = MenuItem::new("Data sesi: 0 B", false, None);
         let show_hide = MenuItem::new("Show/Hide", true, None);
         let play_pause = MenuItem::new("Play/Pause", true, None);
         let next = MenuItem::new("Next", true, None);
         let prev = MenuItem::new("Previous", true, None);
+        let quality_menu = Submenu::new("Kualitas Video", true);
         let quit = MenuItem::new("Quit", true, None);
+
+        let mut quality_items = Vec::with_capacity(VideoQuality::ALL.len());
+        for &q in VideoQuality::ALL {
+            let item = CheckMenuItem::new(q.label(), true, q == initial_quality, None);
+            quality_menu.append(&item).map_err(|e| e.to_string())?;
+            quality_items.push((q, item));
+        }
 
         menu.append(&net_usage_item).map_err(|e| e.to_string())?;
         menu.append(&PredefinedMenuItem::separator())
@@ -39,6 +51,9 @@ impl AppTray {
         menu.append(&play_pause).map_err(|e| e.to_string())?;
         menu.append(&next).map_err(|e| e.to_string())?;
         menu.append(&prev).map_err(|e| e.to_string())?;
+        menu.append(&PredefinedMenuItem::separator())
+            .map_err(|e| e.to_string())?;
+        menu.append(&quality_menu).map_err(|e| e.to_string())?;
         menu.append(&PredefinedMenuItem::separator())
             .map_err(|e| e.to_string())?;
         menu.append(&quit).map_err(|e| e.to_string())?;
@@ -59,6 +74,7 @@ impl AppTray {
             next_id: next.id().clone(),
             prev_id: prev.id().clone(),
             quit_id: quit.id().clone(),
+            quality_items,
         })
     }
 
@@ -68,6 +84,12 @@ impl AppTray {
         let _ = self
             .tray_icon
             .set_tooltip(Some(format!("YTM Lite — Sesi: {formatted}")));
+    }
+
+    pub fn set_quality_checked(&self, selected: VideoQuality) {
+        for (q, item) in &self.quality_items {
+            item.set_checked(*q == selected);
+        }
     }
 
     pub fn match_menu_id(&self, id: &MenuId) -> Option<TrayAction> {
@@ -82,7 +104,10 @@ impl AppTray {
         } else if id == &self.quit_id {
             Some(TrayAction::Quit)
         } else {
-            None
+            self.quality_items
+                .iter()
+                .find(|(_, item)| item.id() == id)
+                .map(|(q, _)| TrayAction::SetQuality(*q))
         }
     }
 }
@@ -98,8 +123,16 @@ pub fn run_media_action(webview: &wry::WebView, action: TrayAction) {
         TrayAction::Previous => {
             "try { var el = document.querySelector('ytmusic-player-bar .previous-button'); if (el) el.click(); } catch (_) {}"
         }
-        TrayAction::ToggleVisible | TrayAction::Quit => return,
+        TrayAction::ToggleVisible | TrayAction::SetQuality(_) | TrayAction::Quit => return,
     };
 
     let _ = webview.evaluate_script(script);
+}
+
+pub fn apply_video_quality(webview: &wry::WebView, quality: VideoQuality) {
+    let key = quality.as_yt_key();
+    let script = format!(
+        "try {{ if (window.__ytmSetVideoQuality) window.__ytmSetVideoQuality('{key}'); }} catch (_) {{}}"
+    );
+    let _ = webview.evaluate_script(&script);
 }

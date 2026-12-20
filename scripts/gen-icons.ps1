@@ -3,54 +3,39 @@ Add-Type -AssemblyName System.Drawing
 
 $root = Split-Path -Parent $PSScriptRoot
 $assetsDir = Join-Path $root "assets"
-New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
+$sourcePath = Join-Path $assetsDir "icon-source.png"
+if (-not (Test-Path $sourcePath)) {
+    Write-Error "Missing source icon: $sourcePath"
+    exit 1
+}
 
-function New-YtmBitmap {
+$sourceImg = [System.Drawing.Image]::FromFile($sourcePath)
+
+function New-ResizedBitmap {
     param([int]$Size)
 
     $bmp = New-Object System.Drawing.Bitmap($Size, $Size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $g.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceCopy
+    $g.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
     $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
     $g.Clear([System.Drawing.Color]::Transparent)
 
-    $margin = [float]($Size * 0.04)
-    $outerSize = [float]($Size - $margin * 2.0)
+    $attr = New-Object System.Drawing.Imaging.ImageAttributes
+    $attr.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)
+    $destRect = New-Object System.Drawing.Rectangle(0, 0, $Size, $Size)
+    $g.DrawImage($sourceImg, $destRect, 0, 0, $sourceImg.Width, $sourceImg.Height, [System.Drawing.GraphicsUnit]::Pixel, $attr)
 
-    # Outer red circle (#FF0033)
-    $redBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 255, 0, 51))
-    $g.FillEllipse($redBrush, $margin, $margin, $outerSize, $outerSize)
-    $redBrush.Dispose()
-
-    # Crisp white inner ring
-    $ringRadius = [float]($outerSize * 0.30)
-    $ringStroke = [math]::Max(1.0, [float]($Size * 0.045))
-    $cx = [float]($Size / 2.0)
-    $cy = [float]($Size / 2.0)
-    $whitePen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 255, 255, 255), $ringStroke)
-    $g.DrawEllipse($whitePen, $cx - $ringRadius, $cy - $ringRadius, $ringRadius * 2.0, $ringRadius * 2.0)
-    $whitePen.Dispose()
-
-    # Centered white play triangle (slightly shifted right for optical balance)
-    $triH = [float]($ringRadius * 0.92)
-    $triW = [float]($triH * 0.86)
-    $tx = $cx - $triW * 0.38
-    $pts = [System.Drawing.PointF[]]@(
-        (New-Object System.Drawing.PointF($tx, [float]($cy - $triH * 0.5))),
-        (New-Object System.Drawing.PointF($tx, [float]($cy + $triH * 0.5))),
-        (New-Object System.Drawing.PointF([float]($tx + $triW), $cy))
-    )
-    $whiteBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
-    $g.FillPolygon($whiteBrush, $pts)
-    $whiteBrush.Dispose()
-
+    $attr.Dispose()
     $g.Dispose()
     return $bmp
 }
 
 function Get-PngBytes {
     param([int]$Size)
-    $bmp = New-YtmBitmap -Size $Size
+    $bmp = New-ResizedBitmap -Size $Size
     $ms = New-Object System.IO.MemoryStream
     $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
     $bmp.Dispose()
@@ -60,9 +45,26 @@ function Get-PngBytes {
 }
 
 # Save MSIX PNG logos
-[System.IO.File]::WriteAllBytes((Join-Path $assetsDir "Square44x44Logo.png"), (Get-PngBytes -Size 44))
-[System.IO.File]::WriteAllBytes((Join-Path $assetsDir "Square150x150Logo.png"), (Get-PngBytes -Size 150))
-[System.IO.File]::WriteAllBytes((Join-Path $assetsDir "StoreLogo.png"), (Get-PngBytes -Size 50))
+[System.IO.File]::WriteAllBytes((Join-Path $assetsDir "Square44x44Logo.png"), [byte[]](Get-PngBytes -Size 44))
+[System.IO.File]::WriteAllBytes((Join-Path $assetsDir "Square150x150Logo.png"), [byte[]](Get-PngBytes -Size 150))
+[System.IO.File]::WriteAllBytes((Join-Path $assetsDir "StoreLogo.png"), [byte[]](Get-PngBytes -Size 50))
+
+# Save raw 32x32 RGBA bytes for embedding in Rust (window, taskbar, tray icons)
+$bmp32 = New-ResizedBitmap -Size 32
+$rgba = New-Object byte[] (32 * 32 * 4)
+$idx = 0
+for ($y = 0; $y -lt 32; $y++) {
+    for ($x = 0; $x -lt 32; $x++) {
+        $c = $bmp32.GetPixel($x, $y)
+        $rgba[$idx] = $c.R
+        $rgba[$idx + 1] = $c.G
+        $rgba[$idx + 2] = $c.B
+        $rgba[$idx + 3] = $c.A
+        $idx += 4
+    }
+}
+$bmp32.Dispose()
+[System.IO.File]::WriteAllBytes((Join-Path $assetsDir "icon-32.rgba"), $rgba)
 
 # Build multi-size PNG-in-ICO (16, 32, 48, 256)
 $sizes = @(16, 32, 48, 256)
@@ -86,15 +88,16 @@ $bw.Write([uint16]$frames.Count) # Image count
 $offset = [uint32](6 + 16 * $frames.Count)
 foreach ($f in $frames) {
     $dim = if ($f.Size -ge 256) { [byte]0 } else { [byte]$f.Size }
-    $bw.Write($dim)                       # Width
-    $bw.Write($dim)                       # Height
-    $bw.Write([byte]0)                    # ColorCount
-    $bw.Write([byte]0)                    # Reserved
-    $bw.Write([uint16]1)                  # Planes
-    $bw.Write([uint16]32)                 # BitCount
-    $bw.Write([uint32]$f.Bytes.Length)    # BytesInRes
-    $bw.Write($offset)                    # ImageOffset
-    $offset += [uint32]$f.Bytes.Length
+    $raw = [byte[]]$f.Bytes
+    $bw.Write($dim)                    # Width
+    $bw.Write($dim)                    # Height
+    $bw.Write([byte]0)                 # ColorCount
+    $bw.Write([byte]0)                 # Reserved
+    $bw.Write([uint16]1)               # Planes
+    $bw.Write([uint16]32)              # BitCount
+    $bw.Write([uint32]$raw.Length)     # BytesInRes
+    $bw.Write($offset)                 # ImageOffset
+    $offset += [uint32]$raw.Length
 }
 
 foreach ($f in $frames) {
@@ -105,5 +108,6 @@ foreach ($f in $frames) {
 $bw.Flush()
 $bw.Dispose()
 $fs.Dispose()
+$sourceImg.Dispose()
 
-Get-ChildItem $assetsDir -Include *.png, *.ico -Recurse | Select-Object Name, Length
+Get-ChildItem $assetsDir -Include *.png, *.ico, *.rgba -Recurse | Select-Object Name, Length
