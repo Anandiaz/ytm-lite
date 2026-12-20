@@ -1,0 +1,108 @@
+/* Hide ad and upgrade/premium promo elements without affecting core navigation or player */
+ytmusic-mealbar-promo-renderer,
+ytmusic-statement-banner-renderer,
+ytmusic-fullbleed-promo-renderer,
+ytmusic-interstitial-promo-renderer,
+ytmusic-banner-promo-renderer,
+.ytp-ad-module,
+.ytp-ad-overlay-container,
+.ytp-ad-player-overlay,
+#player-ads,
+ytmusic-pivot-bar-item-renderer[tab-id="SPunlimited"],
+ytmusic-guide-entry-renderer:has(a[href*="/music_premium"]),
+tp-yt-paper-dialog:has(ytmusic-mealbar-promo-renderer) {
+  display: none !important;
+}
+
+/* Disable heavy animations and transitions to reduce renderer/GPU cost */
+*,
+*::before,
+*::after {
+  animation-duration: 0s !important;
+  animation-delay: 0s !important;
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+}
+
+/* Preserve smooth scrubbing and playback progress on the player progress bar */
+#progress-bar,
+#progress-bar *,
+tp-yt-paper-slider,
+tp-yt-paper-slider *,
+.slider-knob,
+.slider-knob *,
+.progress-container,
+.progress-container * {
+  animation-duration: revert !important;
+  animation-delay: revert !important;
+  transition-duration: revert !important;
+  transition-delay: revert !important;
+}
+
+/* Frameless transparent window controls blended with YT Music ambient header */
+#ytm-lite-controls {
+  position: fixed !important;
+  top: 0 !important;
+  right: 0 !important;
+  height: 40px !important;
+  display: flex !important;
+  align-items: stretch !important;
+  z-index: 2147483647 !important;
+  background: transparent !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+#ytm-lite-controls button {
+  width: 46px !important;
+  height: 40px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  outline: none !important;
+  background: transparent !important;
+  color: rgba(255, 255, 255, 0.88) !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: default !important;
+  box-shadow: none !important;
+}
+
+#ytm-lite-controls button:hover {
+  background: rgba(255, 255, 255, 0.12) !important;
+  color: #ffffff !important;
+}
+
+#ytm-lite-controls button:active {
+  background: rgba(255, 255, 255, 0.2) !important;
+}
+
+#ytm-lite-controls #ytm-lite-btn-close:hover {
+  background: #e81123 !important;
+  color: #ffffff !important;
+}
+
+#ytm-lite-controls #ytm-lite-btn-close:active {
+  background: #c50f1f !important;
+  color: #ffffff !important;
+}
+
+/* Reserve space so YT Music Cast/Menu/Sign-in/Avatar do not collide with net badge + window controls */
+ytmusic-nav-bar .right-content {
+  margin-right: 224px !important;
+}
+
+#ytm-lite-net {
+  display: flex !important;
+  align-items: center !important;
+  padding: 0 10px !important;
+  font-family: "Segoe UI", system-ui, sans-serif !important;
+  font-size: 11px !important;
+  letter-spacing: 0.2px !important;
+  color: rgba(255, 255, 255, 0.72) !important;
+  white-space: nowrap !important;
+  pointer-events: auto !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
