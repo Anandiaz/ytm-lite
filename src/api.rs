@@ -47,7 +47,7 @@ struct VisionAudioFormat {
 }
 
 /// Resolved direct audio stream URL and metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedStream {
     pub video_id: String,
     pub url: String,
@@ -56,6 +56,7 @@ pub struct ResolvedStream {
     pub is_m4a: bool,
     pub duration_sec: u32,
     pub size_bytes: u64,
+    pub loudness_db: Option<f32>,
 }
 
 /// Full playlist or album payload returned by `ApiCommand::LoadPlaylist`.
@@ -1875,6 +1876,12 @@ fn parse_visionos_player_response(
     let best = select_best_visionos_format(&formats, quality)
         .ok_or_else(|| "VISIONOS response has no playable audio formats".to_string())?;
 
+    let loudness_db = json["playerConfig"]["audioConfig"]["loudnessDb"]
+        .as_f64()
+        .or_else(|| json["playerConfig"]["audioConfig"]["perceptualLoudnessDb"].as_f64())
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite());
+
     Ok(ResolvedStream {
         video_id: video_id.to_owned(),
         url: best.url.clone(),
@@ -1883,6 +1890,7 @@ fn parse_visionos_player_response(
         is_m4a: best.is_m4a,
         duration_sec,
         size_bytes: best.size_bytes,
+        loudness_db,
     })
 }
 
@@ -1967,6 +1975,7 @@ async fn handle_resolve_stream_fallback(
                     is_m4a,
                     duration_sec: player.details.duration,
                     size_bytes: stream.size,
+                    loudness_db: stream.loudness_db.filter(|v| v.is_finite()),
                 }));
             } else {
                 let _ = evt_tx.send(ApiEvent::Error(format!(
@@ -2570,6 +2579,11 @@ mod tests {
         let payload = json!({
             "playabilityStatus": { "status": "OK" },
             "videoDetails": { "lengthSeconds": "268" },
+            "playerConfig": {
+                "audioConfig": {
+                    "loudnessDb": 4.25
+                }
+            },
             "streamingData": {
                 "adaptiveFormats": [
                     {
@@ -2635,6 +2649,7 @@ mod tests {
         assert_eq!(low.duration_sec, 268);
         assert_eq!(low.size_bytes, 1_698_287);
         assert!(!low.is_m4a);
+        assert_eq!(low.loudness_db, Some(4.25));
 
         let normal = parse_visionos_player_response("LyorMhAGkxE", &payload, AudioQuality::Normal)
             .expect("normal stream");

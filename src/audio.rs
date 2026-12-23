@@ -111,6 +111,17 @@ pub fn clamp_volume(vol: f32) -> f32 {
     }
 }
 
+/// Computes linear gain from YouTube's `loudnessDb` value (`10^(-db/20)`), clamped safely.
+pub fn loudness_gain(loudness_db: Option<f32>, enabled: bool) -> f32 {
+    if !enabled {
+        return 1.0;
+    }
+    let Some(db) = loudness_db.filter(|v| v.is_finite()) else {
+        return 1.0;
+    };
+    10_f32.powf(-db / 20.0).clamp(0.25, 1.5)
+}
+
 /// Generic `Read` (+ `Seek`) wrapper that counts all bytes read into an `Arc<AtomicU64>`.
 #[allow(dead_code)]
 pub struct CountingReader<R> {
@@ -1490,12 +1501,14 @@ enum AudioCommand {
         track_id: String,
         url: String,
         duration_sec: u32,
+        loudness_db: Option<f32>,
     },
     Pause,
     Resume,
     TogglePlay,
     Seek(f32),
     SetVolume(f32),
+    SetNormalizeVolume(bool),
     Stop {
         generation: u64,
     },
@@ -1539,7 +1552,13 @@ impl AudioEngine {
     }
 
     /// Starts streaming and playing `url` incrementally with bounded prefetch & PCM buffering.
-    pub fn play_url(&self, track_id: String, url: String, duration_sec: u32) {
+    pub fn play_url(
+        &self,
+        track_id: String,
+        url: String,
+        duration_sec: u32,
+        loudness_db: Option<f32>,
+    ) {
         let generation = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(prev_cancel) = st.active_cancel.take() {
@@ -1561,6 +1580,7 @@ impl AudioEngine {
             track_id,
             url,
             duration_sec,
+            loudness_db,
         });
     }
 
@@ -1593,6 +1613,11 @@ impl AudioEngine {
     #[allow(dead_code)]
     pub fn set_volume(&self, vol: f32) {
         let _ = self.cmd_tx.send(AudioCommand::SetVolume(clamp_volume(vol)));
+    }
+
+    /// Enables or disables real-time `loudnessDb` volume normalization.
+    pub fn set_normalize_volume(&self, enabled: bool) {
+        let _ = self.cmd_tx.send(AudioCommand::SetNormalizeVolume(enabled));
     }
 
     /// Stops playback and clears the active track.
@@ -1653,6 +1678,8 @@ struct WorkerContext {
     active_generation: u64,
     has_active_track: bool,
     volume: f32,
+    normalize_volume: bool,
+    current_loudness_db: Option<f32>,
     duration_sec: u32,
     client: Option<Client>,
     rt: Option<Arc<tokio::runtime::Runtime>>,
@@ -1679,10 +1706,17 @@ impl WorkerContext {
             active_generation: 0,
             has_active_track: false,
             volume: 0.72,
+            normalize_volume: false,
+            current_loudness_db: None,
             duration_sec: 0,
             client,
             rt,
         }
+    }
+
+    fn effective_volume(&self) -> f32 {
+        (self.volume * loudness_gain(self.current_loudness_db, self.normalize_volume))
+            .clamp(0.0, 1.5)
     }
 
     fn ensure_sink(&mut self) -> Result<&MixerDeviceSink, String> {
@@ -1725,6 +1759,9 @@ fn audio_worker_loop(
                         match next_cmd {
                             AudioCommand::SetVolume(vol) => {
                                 ctx.volume = clamp_volume(vol);
+                            }
+                            AudioCommand::SetNormalizeVolume(enabled) => {
+                                ctx.normalize_volume = enabled;
                             }
                             AudioCommand::PlayUrl { .. } | AudioCommand::Stop { .. } => {
                                 cmd = next_cmd;
@@ -1799,6 +1836,7 @@ fn handle_command(
             track_id,
             url,
             duration_sec,
+            loudness_db,
         } => {
             let cancel = Arc::new(AtomicBool::new(false));
             let decode_error = Arc::new(Mutex::new(None));
@@ -1813,6 +1851,7 @@ fn handle_command(
             ctx.stop_active();
             ctx.active_generation = generation;
             ctx.duration_sec = duration_sec;
+            ctx.current_loudness_db = loudness_db;
 
             let open_cancel = Arc::clone(&cancel);
             let open_err = Arc::clone(&decode_error);
@@ -1848,7 +1887,7 @@ fn handle_command(
 
                     let sink = ctx.ensure_sink()?;
                     let player = Player::connect_new(sink.mixer());
-                    player.set_volume(ctx.volume);
+                    player.set_volume(ctx.effective_volume());
                     player.append(source);
                     player.play();
 
@@ -1941,7 +1980,14 @@ fn handle_command(
         AudioCommand::SetVolume(vol) => {
             ctx.volume = clamp_volume(vol);
             if let Some(player) = ctx.player.as_ref() {
-                player.set_volume(ctx.volume);
+                player.set_volume(ctx.effective_volume());
+            }
+            false
+        }
+        AudioCommand::SetNormalizeVolume(enabled) => {
+            ctx.normalize_volume = enabled;
+            if let Some(player) = ctx.player.as_ref() {
+                player.set_volume(ctx.effective_volume());
             }
             false
         }
@@ -2015,6 +2061,17 @@ mod tests {
         assert_eq!(clamp_volume(f32::NAN), 0.0);
         assert_eq!(clamp_volume(f32::NEG_INFINITY), 0.0);
         assert_eq!(clamp_volume(f32::INFINITY), 1.0);
+    }
+
+    #[test]
+    fn loudness_gain_handles_bounds_and_toggle() {
+        assert_eq!(loudness_gain(Some(6.0), false), 1.0);
+        assert_eq!(loudness_gain(None, true), 1.0);
+        assert_eq!(loudness_gain(Some(f32::NAN), true), 1.0);
+        let reduced = loudness_gain(Some(6.0), true);
+        assert!((reduced - 0.501_187).abs() < 0.001, "got {reduced}");
+        assert_eq!(loudness_gain(Some(-4.0), true), 1.5);
+        assert_eq!(loudness_gain(Some(20.0), true), 0.25);
     }
 
     #[test]

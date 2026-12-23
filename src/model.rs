@@ -190,6 +190,39 @@ pub enum CoreEvent {
     Error(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ListenRole {
+    #[default]
+    Off,
+    Host,
+    Guest,
+}
+
+#[derive(Debug, Clone)]
+pub struct ListenUiState {
+    pub role: ListenRole,
+    pub room_code: String,
+    pub invite_text: String,
+    pub join_input: String,
+    pub port: u16,
+    pub members: Vec<String>,
+    pub status_msg: Option<String>,
+}
+
+impl Default for ListenUiState {
+    fn default() -> Self {
+        Self {
+            role: ListenRole::Off,
+            room_code: String::new(),
+            invite_text: String::new(),
+            join_input: String::new(),
+            port: 38471,
+            members: Vec::new(),
+            status_msg: None,
+        }
+    }
+}
+
 /// High-level user intents produced by UI interactions and dispatched by `main.rs`.
 #[derive(Debug, Clone)]
 pub enum UiAction {
@@ -208,6 +241,9 @@ pub enum UiAction {
     SetVolume(f32),
     SetQuality(AudioQuality),
     SetDiscordRpc(bool),
+    ListenHostStart,
+    ListenJoin(String),
+    ListenLeave,
     ClearCache,
     SaveCookie(String),
     Logout,
@@ -245,6 +281,7 @@ pub struct AppState {
     pub search_playlists: Vec<MixCard>,
     pub player: PlayerState,
     pub settings: AppSettings,
+    pub listen: ListenUiState,
     pub session_bytes: u64,
     pub ram_mb_display: f32,
     pub account_name: String,
@@ -299,6 +336,7 @@ impl AppState {
                 last_scrolled_lyric_idx: None,
             },
             settings: AppSettings::default(),
+            listen: ListenUiState::default(),
             session_bytes: 0,
             ram_mb_display: 0.0,
             account_name: "Mode Tamu".into(),
@@ -591,6 +629,7 @@ impl AppState {
                 last_scrolled_lyric_idx: None,
             },
             settings: AppSettings::default(),
+            listen: ListenUiState::default(),
             session_bytes: 0,
             ram_mb_display: 0.0,
             account_name: "Mode Tamu".into(),

@@ -7,8 +7,8 @@ use eframe::egui::{
 };
 
 use crate::model::{
-    AppState, AudioQuality, NowPlayingTab, Screen, SearchFilter, Track, UiAction, format_bytes,
-    format_time,
+    AppState, AudioQuality, ListenRole, NowPlayingTab, Screen, SearchFilter, Track, UiAction,
+    format_bytes, format_time,
 };
 use crate::theme;
 
@@ -567,6 +567,36 @@ fn render_top_header(ui: &mut egui::Ui, state: &mut AppState, actions: &mut Vec<
                 ui.add_space(10.0);
                 if state.settings.show_metrics {
                     render_metric_pills(ui, state);
+                    ui.add_space(8.0);
+                }
+                if state.listen.role != ListenRole::Off {
+                    let count = state.listen.members.len().max(1);
+                    let pill_label = match state.listen.role {
+                        ListenRole::Host => format!("Host ({count})"),
+                        ListenRole::Guest => format!("Listen ({count})"),
+                        ListenRole::Off => String::new(),
+                    };
+                    let pill_resp = Frame::new()
+                        .fill(theme::RAM_GREEN_BG)
+                        .stroke(Stroke::new(1.0, theme::RAM_GREEN_BORDER))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::symmetric(9, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(pill_label)
+                                    .size(11.0)
+                                    .strong()
+                                    .color(theme::RAM_GREEN_TEXT),
+                            );
+                        })
+                        .response
+                        .interact(Sense::click());
+                    if pill_resp
+                        .on_hover_text("Buka pengaturan Listen Together")
+                        .clicked()
+                    {
+                        state.navigate(Screen::Settings);
+                    }
                     ui.add_space(8.0);
                 }
                 render_account_avatar(ui, state);
@@ -1981,6 +2011,36 @@ fn render_now_playing(
                     render_metric_pills(ui, state);
                     ui.add_space(8.0);
                 }
+                if state.listen.role != ListenRole::Off {
+                    let count = state.listen.members.len().max(1);
+                    let pill_label = match state.listen.role {
+                        ListenRole::Host => format!("Host ({count})"),
+                        ListenRole::Guest => format!("Listen ({count})"),
+                        ListenRole::Off => String::new(),
+                    };
+                    let pill_resp = Frame::new()
+                        .fill(theme::RAM_GREEN_BG)
+                        .stroke(Stroke::new(1.0, theme::RAM_GREEN_BORDER))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::symmetric(9, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(pill_label)
+                                    .size(11.0)
+                                    .strong()
+                                    .color(theme::RAM_GREEN_TEXT),
+                            );
+                        })
+                        .response
+                        .interact(Sense::click());
+                    if pill_resp
+                        .on_hover_text("Buka pengaturan Listen Together")
+                        .clicked()
+                    {
+                        state.navigate(Screen::Settings);
+                    }
+                    ui.add_space(8.0);
+                }
                 render_account_avatar(ui, state);
             });
         });
@@ -2485,11 +2545,150 @@ fn render_settings(ui: &mut egui::Ui, state: &mut AppState, actions: &mut Vec<Ui
                     .size(12.0)
                     .color(theme::TEXT_MUTED),
             );
+            ui.add_space(12.0);
+            ui.separator();
             ui.add_space(10.0);
-            ui.add_enabled(
-                false,
-                egui::Checkbox::new(&mut false, "Listen Group (segera hadir • Fase 8)"),
-            );
+            ui.label(RichText::new("Listen Together").size(14.0).strong());
+            ui.add_space(4.0);
+
+            match state.listen.role {
+                ListenRole::Off => {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Buat Room (Host)")
+                                    .size(12.5)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(theme::ACCENT_RED)
+                            .corner_radius(CornerRadius::same(8)),
+                        )
+                        .clicked()
+                    {
+                        actions.push(UiAction::ListenHostStart);
+                    }
+                    ui.add_space(8.0);
+                    let mut submit_join = false;
+                    ui.horizontal(|ui| {
+                        let edit = egui::TextEdit::singleline(&mut state.listen.join_input)
+                            .hint_text("IP:38471#KODE (LAN / Tailscale)")
+                            .desired_width((ui.available_width() - 80.0).max(120.0));
+                        let resp = ui.add(edit);
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            submit_join = true;
+                        }
+                        if ui.button("Gabung").clicked() {
+                            submit_join = true;
+                        }
+                    });
+                    if submit_join {
+                        let raw = state.listen.join_input.trim().to_string();
+                        if !raw.is_empty() {
+                            actions.push(UiAction::ListenJoin(raw));
+                        }
+                    }
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(
+                            "Sinkronisasi lagu langsung via TCP (LAN Wi-Fi atau Tailscale, tanpa server cloud).",
+                        )
+                        .size(11.0)
+                        .color(theme::TEXT_MUTED),
+                    );
+                }
+                ListenRole::Host => {
+                    ui.horizontal(|ui| {
+                        Frame::new()
+                            .fill(theme::RAM_GREEN_BG)
+                            .stroke(Stroke::new(1.0, theme::RAM_GREEN_BORDER))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("Host Aktif")
+                                        .size(11.0)
+                                        .strong()
+                                        .color(theme::RAM_GREEN_TEXT),
+                                );
+                            });
+                        ui.label(
+                            RichText::new(format!("Kode: {}", state.listen.room_code))
+                                .size(12.0)
+                                .strong(),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(&state.listen.invite_text)
+                                .size(12.0)
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                        if ui.button("Salin Undangan").clicked() {
+                            ui.ctx().copy_text(state.listen.invite_text.clone());
+                            state.listen.status_msg = Some("Undangan disalin ke clipboard.".into());
+                        }
+                    });
+                    ui.add_space(6.0);
+                    let members_label = if state.listen.members.is_empty() {
+                        "1 pendengar".to_string()
+                    } else {
+                        state.listen.members.join(", ")
+                    };
+                    ui.label(
+                        RichText::new(format!("Anggota: {members_label}"))
+                            .size(11.5)
+                            .color(theme::TEXT_MUTED),
+                    );
+                    ui.add_space(8.0);
+                    if ui.button("Tutup Room").clicked() {
+                        actions.push(UiAction::ListenLeave);
+                    }
+                }
+                ListenRole::Guest => {
+                    ui.horizontal(|ui| {
+                        Frame::new()
+                            .fill(theme::RAM_GREEN_BG)
+                            .stroke(Stroke::new(1.0, theme::RAM_GREEN_BORDER))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("Terhubung")
+                                        .size(11.0)
+                                        .strong()
+                                        .color(theme::RAM_GREEN_TEXT),
+                                );
+                            });
+                        ui.label(
+                            RichText::new(format!("Kode: {}", state.listen.room_code))
+                                .size(12.0)
+                                .strong(),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    let members_label = if state.listen.members.is_empty() {
+                        "-".to_string()
+                    } else {
+                        state.listen.members.join(", ")
+                    };
+                    ui.label(
+                        RichText::new(format!("Anggota: {members_label}"))
+                            .size(11.5)
+                            .color(theme::TEXT_MUTED),
+                    );
+                    ui.add_space(8.0);
+                    if ui.button("Keluar Room").clicked() {
+                        actions.push(UiAction::ListenLeave);
+                    }
+                }
+            }
+
+            if let Some(ref msg) = state.listen.status_msg {
+                ui.add_space(6.0);
+                ui.label(RichText::new(msg).size(11.0).color(theme::TEXT_MUTED));
+            }
         });
 
         cols[1].add_space(14.0);

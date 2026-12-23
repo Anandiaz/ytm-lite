@@ -176,6 +176,7 @@ pub struct PersistedConfig {
     pub discord_rpc: bool,
     pub close_to_tray: bool,
     pub resume_last_track: bool,
+    pub normalize_volume: bool,
     pub auto_mix: bool,
     pub show_metrics: bool,
     pub volume: u8,
@@ -192,6 +193,7 @@ impl Default for PersistedConfig {
             discord_rpc: true,
             close_to_tray: true,
             resume_last_track: true,
+            normalize_volume: false,
             auto_mix: true,
             show_metrics: true,
             volume: DEFAULT_VOLUME_PCT,
@@ -283,6 +285,11 @@ impl PersistedConfig {
                         cfg.resume_last_track = b;
                     }
                 }
+                "normalize_volume" => {
+                    if let Some(b) = parse_bool(value) {
+                        cfg.normalize_volume = b;
+                    }
+                }
                 "auto_mix" => {
                     if let Some(b) = parse_bool(value) {
                         cfg.auto_mix = b;
@@ -323,11 +330,12 @@ impl PersistedConfig {
             out.push_str(&format!("y={y}\n"));
         }
         out.push_str(&format!(
-            "audio_quality={}\ndiscord_rpc={}\nclose_to_tray={}\nresume_last_track={}\nauto_mix={}\nshow_metrics={}\nvolume={}\n",
+            "audio_quality={}\ndiscord_rpc={}\nclose_to_tray={}\nresume_last_track={}\nnormalize_volume={}\nauto_mix={}\nshow_metrics={}\nvolume={}\n",
             quality_to_key(self.audio_quality),
             self.discord_rpc,
             self.close_to_tray,
             self.resume_last_track,
+            self.normalize_volume,
             self.auto_mix,
             self.show_metrics,
             self.volume.min(100)
@@ -364,6 +372,7 @@ impl PersistedConfig {
         settings.discord_rpc = self.discord_rpc;
         settings.close_to_tray = self.close_to_tray;
         settings.resume_last_track = self.resume_last_track;
+        settings.normalize_volume = self.normalize_volume;
         settings.auto_mix = self.auto_mix;
         settings.show_metrics = self.show_metrics;
     }
@@ -373,6 +382,7 @@ impl PersistedConfig {
         self.discord_rpc = settings.discord_rpc;
         self.close_to_tray = settings.close_to_tray;
         self.resume_last_track = settings.resume_last_track;
+        self.normalize_volume = settings.normalize_volume;
         self.auto_mix = settings.auto_mix;
         self.show_metrics = settings.show_metrics;
     }
@@ -480,6 +490,7 @@ mod tests {
             discord_rpc: false,
             close_to_tray: false,
             resume_last_track: true,
+            normalize_volume: true,
             auto_mix: false,
             show_metrics: false,
             volume: 42,
@@ -527,6 +538,7 @@ mod tests {
             discord_rpc: true,
             close_to_tray: true,
             resume_last_track: false,
+            normalize_volume: true,
             auto_mix: true,
             show_metrics: true,
             volume: 85,

@@ -3,6 +3,7 @@
 mod api;
 mod audio;
 mod discord;
+mod listen;
 mod media_keys;
 mod model;
 mod persist;
@@ -23,8 +24,9 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use crate::api::{ApiCommand, ApiEvent, CoreHandle};
 use crate::audio::AudioEngine;
 use crate::discord::DiscordRpc;
+use crate::listen::{ListenEvent, ListenManager, ListenSyncState};
 use crate::media_keys::{MediaKeyEvent, MediaKeys};
-use crate::model::{AppState, Screen, Track, UiAction, format_bytes};
+use crate::model::{AppState, ListenRole, Screen, Track, UiAction, format_bytes};
 use crate::persist::{InstanceGuard, LastTrack, PersistedConfig};
 use crate::thumbs::ThumbSize;
 use crate::tray::{AppTray, TrayAction};
@@ -43,15 +45,19 @@ struct YtmNativeApp {
     media_keys: MediaKeys,
     media_rx: Receiver<MediaKeyEvent>,
     discord: DiscordRpc,
+    listen: ListenManager,
 
     window_visible: bool,
     force_quit: bool,
     pending_play_id: Option<String>,
     pending_resume_seek: Option<f32>,
+    pending_guest_paused: bool,
+    suppress_listen_broadcast: bool,
     stream_recovery_count: u8,
     last_audio_error: Option<String>,
     prev_track_ended: bool,
     last_metrics_poll: Instant,
+    last_listen_heartbeat: Instant,
     last_presence_key: Option<(String, bool)>,
     last_smtc_track_id: Option<String>,
     last_smtc_playing: Option<bool>,
@@ -110,6 +116,7 @@ impl YtmNativeApp {
 
         let audio = AudioEngine::new(Arc::clone(&session_bytes));
         audio.set_volume(state.player.volume);
+        audio.set_normalize_volume(state.settings.normalize_volume);
 
         let tray = AppTray::new(state.settings.audio_quality).ok();
 
@@ -130,14 +137,18 @@ impl YtmNativeApp {
             media_keys,
             media_rx,
             discord,
+            listen: ListenManager::new(),
             window_visible: true,
             force_quit: false,
             pending_play_id: None,
             pending_resume_seek,
+            pending_guest_paused: false,
+            suppress_listen_broadcast: false,
             stream_recovery_count: 0,
             last_audio_error: None,
             prev_track_ended: false,
             last_metrics_poll: Instant::now() - Duration::from_secs(5),
+            last_listen_heartbeat: Instant::now(),
             last_presence_key: None,
             last_smtc_track_id: None,
             last_smtc_playing: None,
@@ -179,6 +190,7 @@ impl YtmNativeApp {
             });
         }
         self.sync_external_presence(true);
+        self.broadcast_listen_state();
     }
 
     fn toggle_play_pause(&mut self) {
@@ -192,6 +204,143 @@ impl YtmNativeApp {
             return;
         }
         self.audio.toggle_play();
+        if self.state.listen.role == ListenRole::Host {
+            let next_playing = !self.state.player.is_playing;
+            self.state.player.is_playing = next_playing;
+            self.broadcast_listen_state();
+        }
+    }
+
+    fn broadcast_listen_state(&mut self) {
+        if self.suppress_listen_broadcast || self.state.listen.role != ListenRole::Host {
+            return;
+        }
+        let Some(ref track) = self.state.player.current_track else {
+            return;
+        };
+        let sync = ListenSyncState {
+            video_id: track.id.clone(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            duration_sec: track.duration_sec,
+            thumbnail_url: track.thumbnail_url.clone(),
+            position_sec: self.state.player.position_sec.max(0.0),
+            is_playing: self.state.player.is_playing,
+            sent_at_ms: listen::now_epoch_ms(),
+        };
+        self.listen.broadcast_sync(sync);
+        self.last_listen_heartbeat = Instant::now();
+    }
+
+    fn poll_listen(&mut self) {
+        let events = self.listen.poll_events();
+        for ev in events {
+            match ev {
+                ListenEvent::HostStarted {
+                    invite,
+                    room_code,
+                    port,
+                } => {
+                    self.state.listen.role = ListenRole::Host;
+                    self.state.listen.invite_text = invite;
+                    self.state.listen.room_code = room_code;
+                    self.state.listen.port = port;
+                    self.state.listen.status_msg = Some("Room aktif. Bagikan undangan ke teman.".into());
+                    self.broadcast_listen_state();
+                }
+                ListenEvent::Joined { invite, room_code } => {
+                    self.state.listen.role = ListenRole::Guest;
+                    self.state.listen.invite_text = invite;
+                    self.state.listen.room_code = room_code;
+                    self.state.listen.status_msg = Some("Terhubung ke room host.".into());
+                }
+                ListenEvent::MembersUpdated(members) => {
+                    self.state.listen.members = members;
+                }
+                ListenEvent::SyncReceived(sync) => {
+                    if self.state.listen.role != ListenRole::Guest {
+                        continue;
+                    }
+                    let now_ms = listen::now_epoch_ms();
+                    let elapsed = if sync.is_playing {
+                        (now_ms.saturating_sub(sync.sent_at_ms) as f32 / 1000.0).min(3.0)
+                    } else {
+                        0.0
+                    };
+                    let target_pos = (sync.position_sec + elapsed).max(0.0);
+                    let cur_same = self
+                        .state
+                        .player
+                        .current_track
+                        .as_ref()
+                        .is_some_and(|t| t.id == sync.video_id);
+
+                    self.suppress_listen_broadcast = true;
+                    if !cur_same {
+                        let track = Track {
+                            id: sync.video_id,
+                            title: if sync.title.is_empty() {
+                                "Lagu Room".into()
+                            } else {
+                                sync.title
+                            },
+                            artist: sync.artist,
+                            album: String::new(),
+                            duration_sec: sync.duration_sec.max(1),
+                            plays_label: String::new(),
+                            accent_rgb: [0xE1, 0x1D, 0x48],
+                            accent_rgb_2: [0x4C, 0x1D, 0x95],
+                            thumbnail_url: sync.thumbnail_url,
+                        };
+                        self.state.player.queue = vec![track.clone()];
+                        self.request_play_track(track);
+                        self.pending_resume_seek = if target_pos > 1.0 {
+                            Some(target_pos)
+                        } else {
+                            None
+                        };
+                        self.pending_guest_paused = !sync.is_playing;
+                    } else {
+                        if sync.is_playing {
+                            self.pending_guest_paused = false;
+                            if !self.state.player.is_playing {
+                                self.audio.resume();
+                            }
+                        } else if self.state.player.is_playing {
+                            self.audio.pause();
+                        }
+                        if (self.state.player.position_sec - target_pos).abs() > 2.0 {
+                            self.audio.seek(target_pos);
+                            self.state.player.position_sec = target_pos;
+                        }
+                    }
+                    self.suppress_listen_broadcast = false;
+                }
+                ListenEvent::Status(msg) => {
+                    self.state.listen.status_msg = Some(msg);
+                }
+                ListenEvent::Error(msg) => {
+                    self.state.listen.status_msg = Some(msg.clone());
+                    self.state.set_error(format!("Listen Together: {msg}"));
+                }
+                ListenEvent::Disconnected(reason) => {
+                    self.listen.leave();
+                    self.state.listen.role = ListenRole::Off;
+                    self.state.listen.room_code.clear();
+                    self.state.listen.invite_text.clear();
+                    self.state.listen.members.clear();
+                    self.pending_guest_paused = false;
+                    self.state.listen.status_msg = Some(reason);
+                }
+            }
+        }
+
+        if self.state.listen.role == ListenRole::Host
+            && self.state.player.is_playing
+            && self.last_listen_heartbeat.elapsed() >= Duration::from_secs(5)
+        {
+            self.broadcast_listen_state();
+        }
     }
 
     fn append_unique_to_queue(&mut self, incoming: &[Track]) -> Option<Track> {
@@ -337,6 +486,7 @@ impl YtmNativeApp {
 
     fn shutdown_and_quit(&mut self, ctx: &egui::Context) {
         self.force_quit = true;
+        self.listen.leave();
         self.persist_state(ctx);
         self.audio.stop();
         self.discord.clear();
@@ -481,10 +631,18 @@ impl YtmNativeApp {
                         {
                             cur.duration_sec = stream.duration_sec;
                         }
-                        self.audio
-                            .play_url(stream.video_id, stream.url, stream.duration_sec);
+                        self.audio.play_url(
+                            stream.video_id,
+                            stream.url,
+                            stream.duration_sec,
+                            stream.loudness_db,
+                        );
                         if let Some(seek_sec) = self.pending_resume_seek.take() {
                             self.audio.seek(seek_sec);
+                        }
+                        if self.pending_guest_paused {
+                            self.pending_guest_paused = false;
+                            self.audio.pause();
                         }
                         self.sync_external_presence(true);
                     }
@@ -713,6 +871,7 @@ impl YtmNativeApp {
                     self.audio.seek(sec as f32);
                     self.state.player.position_sec = sec as f32;
                     self.sync_external_presence(true);
+                    self.broadcast_listen_state();
                 }
             }
         }
@@ -780,6 +939,7 @@ impl YtmNativeApp {
                     self.audio.seek(sec);
                     self.state.player.position_sec = sec;
                     self.sync_external_presence(true);
+                    self.broadcast_listen_state();
                 }
                 UiAction::SetVolume(vol) => {
                     let clamped = audio::clamp_volume(vol);
@@ -805,6 +965,45 @@ impl YtmNativeApp {
                     self.last_presence_key = None;
                     self.sync_external_presence(true);
                     self.persist_state(ctx);
+                }
+                UiAction::ListenHostStart => {
+                    let name = if self.state.is_authenticated {
+                        self.state.account_name.clone()
+                    } else {
+                        "Host".to_string()
+                    };
+                    let port = if self.state.listen.port == 0 {
+                        listen::DEFAULT_LISTEN_PORT
+                    } else {
+                        self.state.listen.port
+                    };
+                    self.listen.start_host(port, name);
+                    self.state.listen.status_msg = Some("Memulai room host...".into());
+                }
+                UiAction::ListenJoin(invite) => {
+                    let name = if self.state.is_authenticated {
+                        self.state.account_name.clone()
+                    } else {
+                        "Pendengar".to_string()
+                    };
+                    match self.listen.join(&invite, name) {
+                        Ok(()) => {
+                            self.state.listen.status_msg = Some("Menghubungkan ke host...".into());
+                        }
+                        Err(err) => {
+                            self.state.listen.status_msg = Some(err.clone());
+                            self.state.set_error(format!("Listen Together: {err}"));
+                        }
+                    }
+                }
+                UiAction::ListenLeave => {
+                    self.listen.leave();
+                    self.state.listen.role = ListenRole::Off;
+                    self.state.listen.room_code.clear();
+                    self.state.listen.invite_text.clear();
+                    self.state.listen.members.clear();
+                    self.pending_guest_paused = false;
+                    self.state.listen.status_msg = Some("Keluar dari room.".into());
                 }
                 UiAction::ClearCache => {
                     self.thumbs.clear();
@@ -838,6 +1037,8 @@ impl YtmNativeApp {
                     }
                 }
                 UiAction::SettingsChanged => {
+                    self.audio
+                        .set_normalize_volume(self.state.settings.normalize_volume);
                     self.persist_state(ctx);
                 }
                 UiAction::CloseWindow => {
@@ -930,6 +1131,7 @@ impl eframe::App for YtmNativeApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 persist::trim_working_set();
             } else {
+                self.listen.leave();
                 self.persist_state(&ctx);
                 self.audio.stop();
                 self.discord.clear();
@@ -942,6 +1144,7 @@ impl eframe::App for YtmNativeApp {
 
         self.poll_core_events(&ctx);
         self.poll_audio();
+        self.poll_listen();
         self.discord.flush_if_due();
         self.poll_tray_and_media_keys(&ctx);
         self.poll_periodic_metrics();
