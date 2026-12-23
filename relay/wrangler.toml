@@ -1,0 +1,11 @@
+name = "ytm-rust-relay"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[[durable_objects.bindings]]
+name = "LISTEN_ROOMS"
+class_name = "ListenRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ListenRoom"]

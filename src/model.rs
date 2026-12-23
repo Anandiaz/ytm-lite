@@ -124,6 +124,7 @@ pub struct PlayerState {
     pub position_sec: f32,
     pub volume: f32,
     pub queue: Vec<Track>,
+    pub priority_queue_count: usize,
     pub lyrics: Vec<LyricLine>,
     pub lyrics_synced: bool,
     pub active_lyric_idx: usize,
@@ -191,6 +192,13 @@ pub enum CoreEvent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ListenMode {
+    #[default]
+    Online,
+    Lan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ListenRole {
     #[default]
     Off,
@@ -200,7 +208,9 @@ pub enum ListenRole {
 
 #[derive(Debug, Clone)]
 pub struct ListenUiState {
+    pub mode: ListenMode,
     pub role: ListenRole,
+    pub relay_url: String,
     pub room_code: String,
     pub invite_text: String,
     pub join_input: String,
@@ -212,7 +222,9 @@ pub struct ListenUiState {
 impl Default for ListenUiState {
     fn default() -> Self {
         Self {
+            mode: ListenMode::Online,
             role: ListenRole::Off,
+            relay_url: String::new(),
             room_code: String::new(),
             invite_text: String::new(),
             join_input: String::new(),
@@ -234,6 +246,9 @@ pub enum UiAction {
     LoadPlaylist(String),
     LoadLibrary,
     PlayTrack(Track),
+    PlayNext(Track),
+    AddToQueue(Track),
+    RemoveFromQueue(usize),
     TogglePlayPause,
     NextTrack,
     PrevTrack,
@@ -241,6 +256,9 @@ pub enum UiAction {
     SetVolume(f32),
     SetQuality(AudioQuality),
     SetDiscordRpc(bool),
+    ListenRelayUrlChanged(String),
+    ListenRelayHostStart,
+    ListenRelayJoin(String),
     ListenHostStart,
     ListenJoin(String),
     ListenLeave,
@@ -330,6 +348,7 @@ impl AppState {
                 position_sec: 0.0,
                 volume: 0.72,
                 queue: Vec::new(),
+                priority_queue_count: 0,
                 lyrics: Vec::new(),
                 lyrics_synced: false,
                 active_lyric_idx: 0,
@@ -623,6 +642,7 @@ impl AppState {
                 position_sec: 102.0,
                 volume: 0.72,
                 queue: playlist_tracks,
+                priority_queue_count: 0,
                 lyrics,
                 lyrics_synced: false,
                 active_lyric_idx: 2,

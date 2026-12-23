@@ -7,8 +7,8 @@ use eframe::egui::{
 };
 
 use crate::model::{
-    AppState, AudioQuality, ListenRole, NowPlayingTab, Screen, SearchFilter, Track, UiAction,
-    format_bytes, format_time,
+    AppState, AudioQuality, ListenMode, ListenRole, NowPlayingTab, Screen, SearchFilter, Track,
+    UiAction, format_bytes, format_time,
 };
 use crate::theme;
 
@@ -750,6 +750,38 @@ fn render_window_controls(ui: &mut egui::Ui, actions: &mut Vec<UiAction>) {
     }
 }
 
+fn attach_track_context_menu(
+    resp: &egui::Response,
+    track: &Track,
+    actions: &mut Vec<UiAction>,
+) {
+    resp.context_menu(|ui| {
+        if ui.button("Putar berikutnya (sebelum Mix)").clicked() {
+            actions.push(UiAction::PlayNext(track.clone()));
+            ui.close();
+        }
+        if ui.button("Tambahkan ke antrean").clicked() {
+            actions.push(UiAction::AddToQueue(track.clone()));
+            ui.close();
+        }
+    });
+}
+
+fn render_play_next_button(ui: &mut egui::Ui, track: &Track, actions: &mut Vec<UiAction>) {
+    let btn = egui::Button::new(RichText::new("+").size(13.0).color(theme::TEXT_SECONDARY))
+        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 16))
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(11))
+        .min_size(vec2(22.0, 22.0));
+    if ui
+        .add(btn)
+        .on_hover_text("Putar berikutnya (sebelum Mix)")
+        .clicked()
+    {
+        actions.push(UiAction::PlayNext(track.clone()));
+    }
+}
+
 fn render_home(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -896,6 +928,8 @@ fn render_home(
                                 );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                render_play_next_button(ui, track, actions);
+                                ui.add_space(6.0);
                                 ui.label(
                                     RichText::new(track.duration_text())
                                         .size(12.0)
@@ -907,6 +941,7 @@ fn render_home(
                     .response
                     .interact(Sense::click());
 
+                attach_track_context_menu(&resp, track, actions);
                 if resp.clicked() {
                     clicked_track = Some(track.clone());
                 }
@@ -1176,10 +1211,14 @@ fn render_explore(
                                 };
                                 ui.label(RichText::new(sub).size(11.5).color(theme::TEXT_MUTED));
                             });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                render_play_next_button(ui, track, actions);
+                            });
                         });
                     })
                     .response
                     .interact(Sense::click());
+                attach_track_context_menu(&resp, track, actions);
                 if resp.clicked() {
                     clicked_track = Some(track.clone());
                 }
@@ -1479,6 +1518,8 @@ fn render_library(
                             );
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            render_play_next_button(ui, track, actions);
+                            ui.add_space(6.0);
                             ui.label(
                                 RichText::new(track.duration_text())
                                     .size(12.0)
@@ -1489,6 +1530,7 @@ fn render_library(
                 })
                 .response
                 .interact(Sense::click());
+            attach_track_context_menu(&resp, track, actions);
             if resp.clicked() {
                 clicked = Some(track.clone());
             }
@@ -1682,6 +1724,8 @@ fn render_search(
                             );
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            render_play_next_button(ui, track, actions);
+                            ui.add_space(6.0);
                             ui.label(
                                 RichText::new(track.duration_text())
                                     .size(12.0)
@@ -1693,6 +1737,7 @@ fn render_search(
                 .response
                 .interact(Sense::click());
 
+            attach_track_context_menu(&resp, track, actions);
             if resp.clicked() {
                 clicked = Some(track.clone());
             }
@@ -1893,12 +1938,14 @@ fn render_playlist(
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        render_play_next_button(ui, track, actions);
+                        ui.add_space(8.0);
                         ui.label(
                             RichText::new(track.duration_text())
                                 .size(13.0)
                                 .color(theme::TEXT_MUTED),
                         );
-                        ui.add_space(40.0);
+                        ui.add_space(32.0);
                         ui.label(
                             RichText::new(&track.album)
                                 .size(13.0)
@@ -1910,6 +1957,7 @@ fn render_playlist(
             .response
             .interact(Sense::click());
 
+        attach_track_context_menu(&resp, track, actions);
         if resp.clicked() {
             clicked = Some(track.clone());
         }
@@ -2317,58 +2365,142 @@ fn render_now_playing(
                                     });
                                     ui.add_space(10.0);
                                 }
-                                let list = if state.now_playing_tab == NowPlayingTab::Related
-                                    && !state.related_tracks.is_empty()
-                                {
+                                let is_up_next = state.now_playing_tab == NowPlayingTab::UpNext;
+                                let list = if !is_up_next && !state.related_tracks.is_empty() {
                                     state.related_tracks.clone()
                                 } else {
                                     state.player.queue.clone()
                                 };
+                                let cur_id = state
+                                    .player
+                                    .current_track
+                                    .as_ref()
+                                    .map(|t| t.id.clone());
+                                let cur_idx = cur_id.as_deref().and_then(|id| {
+                                    state.player.queue.iter().position(|t| t.id == id)
+                                });
                                 let mut picked: Option<Track> = None;
-                                for track in &list {
+                                for (idx, track) in list.iter().enumerate() {
+                                    let is_cur = is_up_next
+                                        && cur_id.as_deref() == Some(track.id.as_str());
+                                    let is_priority = is_up_next
+                                        && cur_idx.is_some_and(|ci| {
+                                            idx > ci
+                                                && idx <= ci + state.player.priority_queue_count
+                                        });
                                     let tex = thumbs.get_or_request(
                                         track.thumbnail_url.as_deref(),
                                         false,
                                         actions,
                                     );
-                                    let r = ui
-                                        .horizontal(|ui| {
-                                            paint_cover_art(
-                                                ui,
-                                                vec2(38.0, 38.0),
-                                                track.accent_rgb,
-                                                track.accent_rgb_2,
-                                                4,
-                                                tex,
-                                            );
-                                            ui.add_space(8.0);
-                                            ui.vertical(|ui| {
-                                                ui.label(
-                                                    RichText::new(&track.title)
-                                                        .size(13.0)
-                                                        .strong()
-                                                        .color(theme::TEXT_PRIMARY),
+                                    let r = Frame::new()
+                                        .fill(if is_cur {
+                                            Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+                                        } else {
+                                            Color32::TRANSPARENT
+                                        })
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(Margin::symmetric(4, 3))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                paint_cover_art(
+                                                    ui,
+                                                    vec2(38.0, 38.0),
+                                                    track.accent_rgb,
+                                                    track.accent_rgb_2,
+                                                    4,
+                                                    tex,
                                                 );
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{} • {}",
-                                                        track.artist,
-                                                        track.duration_text()
-                                                    ))
-                                                    .size(11.0)
-                                                    .color(theme::TEXT_MUTED),
+                                                ui.add_space(8.0);
+                                                ui.vertical(|ui| {
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            RichText::new(&track.title)
+                                                                .size(13.0)
+                                                                .strong()
+                                                                .color(if is_cur {
+                                                                    theme::ACCENT_RED_SOFT
+                                                                } else {
+                                                                    theme::TEXT_PRIMARY
+                                                                }),
+                                                        );
+                                                        if is_priority {
+                                                            Frame::new()
+                                                                .fill(theme::RAM_GREEN_BG)
+                                                                .stroke(Stroke::new(
+                                                                    1.0,
+                                                                    theme::RAM_GREEN_BORDER,
+                                                                ))
+                                                                .corner_radius(CornerRadius::same(
+                                                                    4,
+                                                                ))
+                                                                .inner_margin(Margin::symmetric(
+                                                                    5, 1,
+                                                                ))
+                                                                .show(ui, |ui| {
+                                                                    ui.label(
+                                                                        RichText::new("Berikutnya")
+                                                                            .size(9.5)
+                                                                            .strong()
+                                                                            .color(
+                                                                                theme::RAM_GREEN_TEXT,
+                                                                            ),
+                                                                    );
+                                                                });
+                                                        }
+                                                    });
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{} • {}",
+                                                            track.artist,
+                                                            track.duration_text()
+                                                        ))
+                                                        .size(11.0)
+                                                        .color(theme::TEXT_MUTED),
+                                                    );
+                                                });
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        if is_up_next && !is_cur {
+                                                            let rm = egui::Button::new(
+                                                                RichText::new("✕")
+                                                                    .size(11.0)
+                                                                    .color(theme::TEXT_MUTED),
+                                                            )
+                                                            .fill(Color32::TRANSPARENT)
+                                                            .stroke(Stroke::NONE)
+                                                            .min_size(vec2(20.0, 20.0));
+                                                            if ui
+                                                                .add(rm)
+                                                                .on_hover_text("Hapus dari antrean")
+                                                                .clicked()
+                                                            {
+                                                                actions.push(
+                                                                    UiAction::RemoveFromQueue(idx),
+                                                                );
+                                                            }
+                                                        } else if !is_up_next {
+                                                            render_play_next_button(
+                                                                ui, track, actions,
+                                                            );
+                                                        }
+                                                    },
                                                 );
                                             });
                                         })
                                         .response
                                         .interact(Sense::click());
+                                    if !is_up_next {
+                                        attach_track_context_menu(&r, track, actions);
+                                    }
                                     if r.clicked() {
                                         picked = Some(track.clone());
                                     }
-                                    ui.add_space(8.0);
+                                    ui.add_space(6.0);
                                 }
                                 if let Some(t) = picked {
-                                    if state.now_playing_tab == NowPlayingTab::Related {
+                                    if !is_up_next {
                                         state.player.queue = vec![t.clone()];
                                     }
                                     state.play_track(t.clone());
@@ -2553,49 +2685,132 @@ fn render_settings(ui: &mut egui::Ui, state: &mut AppState, actions: &mut Vec<Ui
 
             match state.listen.role {
                 ListenRole::Off => {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Buat Room (Host)")
-                                    .size(12.5)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            )
-                            .fill(theme::ACCENT_RED)
-                            .corner_radius(CornerRadius::same(8)),
-                        )
-                        .clicked()
-                    {
-                        actions.push(UiAction::ListenHostStart);
-                    }
-                    ui.add_space(8.0);
-                    let mut submit_join = false;
                     ui.horizontal(|ui| {
-                        let edit = egui::TextEdit::singleline(&mut state.listen.join_input)
-                            .hint_text("IP:38471#KODE (LAN / Tailscale)")
-                            .desired_width((ui.available_width() - 80.0).max(120.0));
-                        let resp = ui.add(edit);
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            submit_join = true;
-                        }
-                        if ui.button("Gabung").clicked() {
-                            submit_join = true;
+                        for (label, mode) in [
+                            ("Online (Relay)", ListenMode::Online),
+                            ("LAN (TCP)", ListenMode::Lan),
+                        ] {
+                            let active = state.listen.mode == mode;
+                            let btn = egui::Button::new(RichText::new(label).size(12.0).color(
+                                if active {
+                                    theme::BG_MAIN
+                                } else {
+                                    theme::TEXT_SECONDARY
+                                },
+                            ))
+                            .fill(if active {
+                                Color32::WHITE
+                            } else {
+                                theme::CHIP_BG
+                            })
+                            .corner_radius(CornerRadius::same(12))
+                            .min_size(vec2(96.0, 26.0));
+                            if ui.add(btn).clicked() {
+                                state.listen.mode = mode;
+                                state.listen.status_msg = None;
+                            }
                         }
                     });
-                    if submit_join {
-                        let raw = state.listen.join_input.trim().to_string();
-                        if !raw.is_empty() {
-                            actions.push(UiAction::ListenJoin(raw));
+                    ui.add_space(10.0);
+
+                    if state.listen.mode == ListenMode::Online {
+                        let relay_edit = egui::TextEdit::singleline(&mut state.listen.relay_url)
+                            .hint_text("https://ytm-rust-relay.<akun>.workers.dev")
+                            .desired_width(ui.available_width());
+                        if ui.add(relay_edit).changed() {
+                            actions.push(UiAction::ListenRelayUrlChanged(
+                                state.listen.relay_url.clone(),
+                            ));
                         }
+                        ui.add_space(8.0);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Buat Room Online")
+                                        .size(12.5)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(theme::ACCENT_RED)
+                                .corner_radius(CornerRadius::same(8)),
+                            )
+                            .clicked()
+                        {
+                            actions.push(UiAction::ListenRelayHostStart);
+                        }
+                        ui.add_space(8.0);
+                        let mut submit_join = false;
+                        ui.horizontal(|ui| {
+                            let edit = egui::TextEdit::singleline(&mut state.listen.join_input)
+                                .hint_text("Kode room 6 huruf (mis. K7M9XP)")
+                                .desired_width((ui.available_width() - 80.0).max(120.0));
+                            let resp = ui.add(edit);
+                            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                submit_join = true;
+                            }
+                            if ui.button("Gabung").clicked() {
+                                submit_join = true;
+                            }
+                        });
+                        if submit_join {
+                            let raw = state.listen.join_input.trim().to_string();
+                            if !raw.is_empty() {
+                                actions.push(UiAction::ListenRelayJoin(raw));
+                            }
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(
+                                "Bisa dipakai lintas Wi-Fi/kota (HTTPS, tanpa VPN & tanpa buka port). Deploy gratis 1x lewat folder relay/ di repo.",
+                            )
+                            .size(11.0)
+                            .color(theme::TEXT_MUTED),
+                        );
+                    } else {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Buat Room (Host)")
+                                        .size(12.5)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(theme::ACCENT_RED)
+                                .corner_radius(CornerRadius::same(8)),
+                            )
+                            .clicked()
+                        {
+                            actions.push(UiAction::ListenHostStart);
+                        }
+                        ui.add_space(8.0);
+                        let mut submit_join = false;
+                        ui.horizontal(|ui| {
+                            let edit = egui::TextEdit::singleline(&mut state.listen.join_input)
+                                .hint_text("IP:38471#KODE (LAN / Tailscale)")
+                                .desired_width((ui.available_width() - 80.0).max(120.0));
+                            let resp = ui.add(edit);
+                            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                submit_join = true;
+                            }
+                            if ui.button("Gabung").clicked() {
+                                submit_join = true;
+                            }
+                        });
+                        if submit_join {
+                            let raw = state.listen.join_input.trim().to_string();
+                            if !raw.is_empty() {
+                                actions.push(UiAction::ListenJoin(raw));
+                            }
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(
+                                "Sinkronisasi lagu langsung via TCP (LAN Wi-Fi atau Tailscale, tanpa server cloud).",
+                            )
+                            .size(11.0)
+                            .color(theme::TEXT_MUTED),
+                        );
                     }
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(
-                            "Sinkronisasi lagu langsung via TCP (LAN Wi-Fi atau Tailscale, tanpa server cloud).",
-                        )
-                        .size(11.0)
-                        .color(theme::TEXT_MUTED),
-                    );
                 }
                 ListenRole::Host => {
                     ui.horizontal(|ui| {

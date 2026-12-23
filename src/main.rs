@@ -71,6 +71,7 @@ impl YtmNativeApp {
         let mut state = AppState::empty();
         config.apply_to_settings(&mut state.settings);
         state.player.volume = config.volume_f32();
+        state.listen.relay_url = config.listen_relay_url.clone();
         state.ram_mb_display = persist::current_process_ram_mb();
 
         // Restore last track metadata (paused at saved position) when resume is enabled.
@@ -390,6 +391,9 @@ impl YtmNativeApp {
 
         if next_pos < self.state.player.queue.len() {
             let next = self.state.player.queue[next_pos].clone();
+            if self.state.player.priority_queue_count > 0 {
+                self.state.player.priority_queue_count -= 1;
+            }
             let remaining_after = self.state.player.queue.len().saturating_sub(next_pos + 1);
             if self.state.settings.auto_mix
                 && remaining_after <= 2
@@ -471,6 +475,7 @@ impl YtmNativeApp {
         });
         self.config.update_from_settings(&self.state.settings);
         self.config.set_volume_f32(self.state.player.volume);
+        self.config.listen_relay_url = self.state.listen.relay_url.trim().to_string();
         self.config.save();
 
         if let Some(ref track) = self.state.player.current_track {
@@ -902,6 +907,7 @@ impl YtmNativeApp {
                 }
                 UiAction::StartRadio(video_id) => {
                     self.state.settings.auto_mix = true;
+                    self.state.player.priority_queue_count = 0;
                     if let Some(cur) = self.state.player.current_track.clone() {
                         self.state.player.queue = vec![cur];
                     } else {
@@ -931,7 +937,36 @@ impl YtmNativeApp {
                         let _ = core.send(ApiCommand::LoadLibrary);
                     }
                 }
-                UiAction::PlayTrack(track) => self.request_play_track(track),
+                UiAction::PlayTrack(track) => {
+                    self.state.player.priority_queue_count = 0;
+                    self.request_play_track(track);
+                }
+                UiAction::PlayNext(track) => {
+                    if self.state.player.current_track.is_none() {
+                        self.state.player.priority_queue_count = 0;
+                        self.request_play_track(track);
+                    } else {
+                        let title = track.title.clone();
+                        enqueue_play_next(&mut self.state.player, track);
+                        self.state.set_info(format!("Putar berikutnya: {title}"));
+                    }
+                }
+                UiAction::AddToQueue(track) => {
+                    if self.state.player.current_track.is_none() {
+                        self.state.player.priority_queue_count = 0;
+                        self.request_play_track(track);
+                    } else {
+                        let title = track.title.clone();
+                        if enqueue_add_to_queue(&mut self.state.player, track) {
+                            self.state.set_info(format!("Ditambahkan ke antrean: {title}"));
+                        } else {
+                            self.state.set_info(format!("Sudah ada di antrean: {title}"));
+                        }
+                    }
+                }
+                UiAction::RemoveFromQueue(idx) => {
+                    remove_from_queue(&mut self.state.player, idx);
+                }
                 UiAction::TogglePlayPause => self.toggle_play_pause(),
                 UiAction::NextTrack => self.play_next(),
                 UiAction::PrevTrack => self.play_prev(),
@@ -965,6 +1000,48 @@ impl YtmNativeApp {
                     self.last_presence_key = None;
                     self.sync_external_presence(true);
                     self.persist_state(ctx);
+                }
+                UiAction::ListenRelayUrlChanged(url) => {
+                    self.state.listen.relay_url = url;
+                    self.persist_state(ctx);
+                }
+                UiAction::ListenRelayHostStart => {
+                    let name = if self.state.is_authenticated {
+                        self.state.account_name.clone()
+                    } else {
+                        "Host".to_string()
+                    };
+                    let relay_url = self.state.listen.relay_url.clone();
+                    match self.listen.start_host_relay(&relay_url, name) {
+                        Ok(()) => {
+                            self.persist_state(ctx);
+                            self.state.listen.status_msg =
+                                Some("Membuat room online di relay...".into());
+                        }
+                        Err(err) => {
+                            self.state.listen.status_msg = Some(err.clone());
+                            self.state.set_error(format!("Listen Together: {err}"));
+                        }
+                    }
+                }
+                UiAction::ListenRelayJoin(code) => {
+                    let name = if self.state.is_authenticated {
+                        self.state.account_name.clone()
+                    } else {
+                        "Pendengar".to_string()
+                    };
+                    let relay_url = self.state.listen.relay_url.clone();
+                    match self.listen.join_relay(&relay_url, &code, name) {
+                        Ok(()) => {
+                            self.persist_state(ctx);
+                            self.state.listen.status_msg =
+                                Some("Menghubungkan ke room online...".into());
+                        }
+                        Err(err) => {
+                            self.state.listen.status_msg = Some(err.clone());
+                            self.state.set_error(format!("Listen Together: {err}"));
+                        }
+                    }
                 }
                 UiAction::ListenHostStart => {
                     let name = if self.state.is_authenticated {
@@ -1209,6 +1286,74 @@ fn install_panic_hook() {
     }));
 }
 
+fn enqueue_play_next(player: &mut crate::model::PlayerState, track: Track) {
+    let Some(cur_id) = player.current_track.as_ref().map(|t| t.id.clone()) else {
+        player.queue = vec![track.clone()];
+        player.current_track = Some(track);
+        player.priority_queue_count = 0;
+        return;
+    };
+    if track.id == cur_id {
+        return;
+    }
+    let cur_idx = match player.queue.iter().position(|t| t.id == cur_id) {
+        Some(idx) => idx,
+        None => {
+            if let Some(cur) = player.current_track.clone() {
+                player.queue.insert(0, cur);
+            }
+            0
+        }
+    };
+
+    let mut insert_at = (cur_idx + 1 + player.priority_queue_count).min(player.queue.len());
+    if let Some(existing_idx) = player
+        .queue
+        .iter()
+        .enumerate()
+        .skip(cur_idx + 1)
+        .find(|(_, t)| t.id == track.id)
+        .map(|(i, _)| i)
+    {
+        player.queue.remove(existing_idx);
+        if existing_idx < insert_at {
+            insert_at -= 1;
+            player.priority_queue_count = player.priority_queue_count.saturating_sub(1);
+        }
+    }
+    player.queue.insert(insert_at, track);
+    player.priority_queue_count += 1;
+}
+
+fn enqueue_add_to_queue(player: &mut crate::model::PlayerState, track: Track) -> bool {
+    if player.queue.iter().any(|t| t.id == track.id) {
+        return false;
+    }
+    if player.queue.len() >= 100 {
+        return false;
+    }
+    player.queue.push(track);
+    true
+}
+
+fn remove_from_queue(player: &mut crate::model::PlayerState, idx: usize) {
+    if idx >= player.queue.len() {
+        return;
+    }
+    let cur_id = player.current_track.as_ref().map(|t| t.id.as_str());
+    if cur_id == Some(player.queue[idx].id.as_str()) {
+        return;
+    }
+    let cur_idx = cur_id.and_then(|id| player.queue.iter().position(|t| t.id == id));
+    player.queue.remove(idx);
+    if let Some(ci) = cur_idx
+        && idx > ci
+        && idx <= ci + player.priority_queue_count
+    {
+        player.priority_queue_count = player.priority_queue_count.saturating_sub(1);
+    }
+}
+
 fn main() -> eframe::Result<()> {
     install_panic_hook();
 
@@ -1248,4 +1393,62 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(YtmNativeApp::new(cc, config)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::PlayerState;
+
+    fn mk_track(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            title: id.into(),
+            artist: "Artist".into(),
+            album: String::new(),
+            duration_sec: 180,
+            plays_label: String::new(),
+            accent_rgb: [0, 0, 0],
+            accent_rgb_2: [0, 0, 0],
+            thumbnail_url: None,
+        }
+    }
+
+    #[test]
+    fn play_next_inserts_in_order_before_mix_and_dedups() {
+        let cur = mk_track("cur");
+        let mix1 = mk_track("mix1");
+        let mix2 = mk_track("mix2");
+        let mut player = PlayerState {
+            current_track: Some(cur.clone()),
+            is_playing: true,
+            position_sec: 0.0,
+            volume: 0.72,
+            queue: vec![cur, mix1, mix2],
+            priority_queue_count: 0,
+            lyrics: Vec::new(),
+            lyrics_synced: false,
+            active_lyric_idx: 0,
+            last_scrolled_lyric_idx: None,
+        };
+
+        enqueue_play_next(&mut player, mk_track("p1"));
+        enqueue_play_next(&mut player, mk_track("p2"));
+        // Re-adding mix1 as Play Next moves it into priority slot after p2.
+        enqueue_play_next(&mut player, mk_track("mix1"));
+
+        let ids: Vec<&str> = player.queue.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["cur", "p1", "p2", "mix1", "mix2"]);
+        assert_eq!(player.priority_queue_count, 3);
+
+        // Removing p1 decrements priority_queue_count.
+        remove_from_queue(&mut player, 1);
+        let ids_after: Vec<&str> = player.queue.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids_after, vec!["cur", "p2", "mix1", "mix2"]);
+        assert_eq!(player.priority_queue_count, 2);
+
+        // Cannot remove currently playing track at index 0.
+        remove_from_queue(&mut player, 0);
+        assert_eq!(player.queue[0].id, "cur");
+    }
 }

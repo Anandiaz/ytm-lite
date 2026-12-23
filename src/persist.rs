@@ -166,7 +166,7 @@ pub fn is_valid_video_id(s: &str) -> bool {
 
 pub const DEFAULT_VOLUME_PCT: u8 = 72;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedConfig {
     pub width: u32,
     pub height: u32,
@@ -180,6 +180,7 @@ pub struct PersistedConfig {
     pub auto_mix: bool,
     pub show_metrics: bool,
     pub volume: u8,
+    pub listen_relay_url: String,
 }
 
 impl Default for PersistedConfig {
@@ -197,6 +198,7 @@ impl Default for PersistedConfig {
             auto_mix: true,
             show_metrics: true,
             volume: DEFAULT_VOLUME_PCT,
+            listen_relay_url: String::new(),
         }
     }
 }
@@ -311,6 +313,9 @@ impl PersistedConfig {
                         }
                     }
                 }
+                "listen_relay_url" => {
+                    cfg.listen_relay_url = sanitize_single_line(value).trim().to_string();
+                }
                 _ => {}
             }
         }
@@ -330,7 +335,7 @@ impl PersistedConfig {
             out.push_str(&format!("y={y}\n"));
         }
         out.push_str(&format!(
-            "audio_quality={}\ndiscord_rpc={}\nclose_to_tray={}\nresume_last_track={}\nnormalize_volume={}\nauto_mix={}\nshow_metrics={}\nvolume={}\n",
+            "audio_quality={}\ndiscord_rpc={}\nclose_to_tray={}\nresume_last_track={}\nnormalize_volume={}\nauto_mix={}\nshow_metrics={}\nvolume={}\nlisten_relay_url={}\n",
             quality_to_key(self.audio_quality),
             self.discord_rpc,
             self.close_to_tray,
@@ -338,7 +343,8 @@ impl PersistedConfig {
             self.normalize_volume,
             self.auto_mix,
             self.show_metrics,
-            self.volume.min(100)
+            self.volume.min(100),
+            sanitize_single_line(&self.listen_relay_url).trim()
         ));
         out
     }
@@ -494,6 +500,7 @@ mod tests {
             auto_mix: false,
             show_metrics: false,
             volume: 42,
+            listen_relay_url: "https://ytm-rust-relay.example.workers.dev".to_string(),
         };
         let serialized = original.serialize();
         let parsed = PersistedConfig::parse(&serialized);
@@ -542,6 +549,7 @@ mod tests {
             auto_mix: true,
             show_metrics: true,
             volume: 85,
+            listen_relay_url: "https://relay.example.com".to_string(),
         };
         cfg.save_to(&path).expect("save_to failed");
         assert_eq!(PersistedConfig::load_from(&path), cfg);
