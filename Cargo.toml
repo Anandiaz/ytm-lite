@@ -1,0 +1,33 @@
+[package]
+name = "ytm-rust"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+crossbeam-channel = "0.5"
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
+rustypipe = { version = "0.11.4", features = ["userdata"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["default-tls"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "webp", "png"] }
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
+symphonia = { version = "0.5", default-features = false, features = ["mkv", "isomp4", "aac", "mp3", "ogg", "vorbis"] }
+rusty-opus = "1.2"
+tray-icon = { version = "0.28", default-features = false }
+souvlaki = { version = "0.9", default-features = false }
+raw-window-handle = "0.6"
+discord-rich-presence = "1.2"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = true
